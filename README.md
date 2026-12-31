@@ -1,14 +1,18 @@
-# Campus Equipment Lending (Lab 02)
+# Campus Equipment Lending (Lab 02 & Lab 03)
 
 Spring Boot REST API for managing campus lending desk profiles (`LendingDeskProfile`) and the physical equipment units each desk owns (`EquipmentItem`).
 
 ## Project Overview
 
-This repository implements the **Lab 02** scope of **Campus Equipment Lending**:
+This repository extends the **Lab 02** **Campus Equipment Lending** API with **Lab 03** validation, database-level pagination, custom exceptions, and centralized error handling:
 - **`LendingDeskProfile`** (`/api/profiles`) — Directory of campus lending desks with unique contact emails and supported category tags.
 - **`EquipmentItem`** (`/api/listings`) — Individual physical equipment units, each belonging to an existing `LendingDeskProfile`.
 - Full DTO-based CRUD (`POST`, `GET`, `PUT`, `PATCH`), case-insensitive exact tag search (`DISTINCT`), and owner-based listing lookup.
-- Out-of-scope items for Lab 02 (loan requests, availability by date, staff decisions, pickups/returns, authentication, pagination, and global exception handlers) are intentionally excluded.
+- **Lab 03 additions:**
+  - Jakarta Bean Validation on request DTOs, nested tag values, path variables, and query parameters.
+  - Database-level pagination (`Page` / `Pageable`) sorted by generated `id` ascending on all five collection endpoints.
+  - Custom `RuntimeException` hierarchy for domain and request errors.
+  - Centralized `@RestControllerAdvice` error handling returning consistent `ErrorResponse` JSON payloads.
 
 ## Technologies Used
 
@@ -31,6 +35,7 @@ This repository implements the **Lab 02** scope of **Campus Equipment Lending**:
 No external database server is required by default. The application uses a **file-based H2 relational database** created automatically at `./data/campus-equipment-lending` on first startup.
 
 - Schema tables (`lending_desk_profiles`, `lending_desk_supported_categories`, `equipment_items`, `equipment_item_categories`) are managed automatically by Hibernate (`ddl-auto=update`).
+- Email uniqueness on `lending_desk_profiles.email` is enforced at the database level (`unique = true`).
 - Because H2 writes to disk (`./data/`), created profiles and listings persist across application restarts.
 - `./data/` and `*.mv.db` / `*.trace.db` are excluded from Git via `.gitignore`.
 - The H2 web console is enabled at `http://localhost:8080/h2-console` using the JDBC URL `jdbc:h2:file:./data/campus-equipment-lending` and username `sa` (empty password).
@@ -64,7 +69,18 @@ Base package: `edu.sst.campusequipmentlending`
 - `CampusEquipmentLendingApplication` — Spring Boot entry point
 - `entity/` — `LendingDeskProfile`, `EquipmentItem`
 - `repository/` — `LendingDeskProfileRepository`, `EquipmentItemRepository`
-- `dto/` — `CreateRequest`, `ReplaceRequest`, `PatchRequest`, and `Response` records for both modules
+- `dto/`
+  - `LendingDeskProfileCreateRequest`, `LendingDeskProfileReplaceRequest`, `LendingDeskProfilePatchRequest`, `LendingDeskProfileResponse`, `LendingDeskProfilePageResponse`
+  - `EquipmentItemCreateRequest`, `EquipmentItemReplaceRequest`, `EquipmentItemPatchRequest`, `EquipmentItemResponse`, `EquipmentItemPageResponse`
+  - `ErrorResponse`
+- `exception/`
+  - `LendingDeskProfileNotFoundException`
+  - `EquipmentItemNotFoundException`
+  - `DuplicateLendingDeskProfileEmailException`
+  - `InvalidRequestException`
+  - `GlobalExceptionHandler`
+- `validation/`
+  - `TrimmedSize`, `TrimmedSizeValidator` — Jakarta Bean Validation constraint that checks string length after trimming
 - `service/` — `LendingDeskProfileService`, `EquipmentItemService`
 - `controller/` — `LendingDeskProfileController`, `EquipmentItemController`
 
@@ -76,32 +92,130 @@ mvn spring-boot:run
 
 The API starts on `http://localhost:8080`.
 
-## API Endpoints & Examples
+## API Endpoints
 
 ### LendingDeskProfile (`/api/profiles`)
 
-| Method | Path | Controller Method | Success Status | Error Statuses |
-|--------|------|-------------------|----------------|----------------|
-| `POST` | `/api/profiles` | `create` | `201 Created` | `400`, `409` |
-| `GET` | `/api/profiles` | `findAll` | `200 OK` | — |
-| `GET` | `/api/profiles/{id}` | `findById` | `200 OK` | `404` |
-| `PUT` | `/api/profiles/{id}` | `replace` | `200 OK` | `400`, `404`, `409` |
-| `PATCH` | `/api/profiles/{id}` | `patch` | `200 OK` | `400`, `404`, `409` |
-| `GET` | `/api/profiles/search?tag={tag}` | `searchByTag` | `200 OK` | `400` |
+| Method | Path | Controller Method | Validation & Query Parameters | Success Status | Error Statuses |
+|--------|------|-------------------|-------------------------------|----------------|----------------|
+| `POST` | `/api/profiles` | `create` | `@Valid LendingDeskProfileCreateRequest` | `201 Created` | `400`, `409`, `415` |
+| `GET` | `/api/profiles` | `findAll` | `page` (default `0`, min `0`), `size` (default `10`, range `1–100`) | `200 OK` (`LendingDeskProfilePageResponse`) | `400` |
+| `GET` | `/api/profiles/{id}` | `findById` | Positive `id` | `200 OK` | `400`, `404` |
+| `PUT` | `/api/profiles/{id}` | `replace` | Positive `id` + `@Valid LendingDeskProfileReplaceRequest` | `200 OK` | `400`, `404`, `409`, `415` |
+| `PATCH` | `/api/profiles/{id}` | `patch` | Positive `id` + `@Valid LendingDeskProfilePatchRequest` | `200 OK` | `400`, `404`, `409`, `415` |
+| `GET` | `/api/profiles/search` | `searchByTag` | Required `tag` (trimmed, 1–40 chars), `page`, `size` | `200 OK` (`LendingDeskProfilePageResponse`) | `400` |
 
 ### EquipmentItem (`/api/listings`)
 
-| Method | Path | Controller Method | Success Status | Error Statuses |
-|--------|------|-------------------|----------------|----------------|
-| `POST` | `/api/listings` | `create` | `201 Created` | `400`, `404` |
-| `GET` | `/api/listings` | `findAll` | `200 OK` | — |
-| `GET` | `/api/listings/{id}` | `findById` | `200 OK` | `404` |
-| `PUT` | `/api/listings/{id}` | `replace` | `200 OK` | `400`, `404` |
-| `PATCH` | `/api/listings/{id}` | `patch` | `200 OK` | `400`, `404` |
-| `GET` | `/api/listings/search?tag={tag}` | `searchByTag` | `200 OK` | `400` |
-| `GET` | `/api/listings/by-owner/{ownerId}` | `findByOwnerId` | `200 OK` | `404` |
+| Method | Path | Controller Method | Validation & Query Parameters | Success Status | Error Statuses |
+|--------|------|-------------------|-------------------------------|----------------|----------------|
+| `POST` | `/api/listings` | `create` | `@Valid EquipmentItemCreateRequest` | `201 Created` | `400`, `404`, `415` |
+| `GET` | `/api/listings` | `findAll` | `page` (default `0`, min `0`), `size` (default `10`, range `1–100`) | `200 OK` (`EquipmentItemPageResponse`) | `400` |
+| `GET` | `/api/listings/{id}` | `findById` | Positive `id` | `200 OK` | `400`, `404` |
+| `PUT` | `/api/listings/{id}` | `replace` | Positive `id` + `@Valid EquipmentItemReplaceRequest` | `200 OK` | `400`, `404`, `415` |
+| `PATCH` | `/api/listings/{id}` | `patch` | Positive `id` + `@Valid EquipmentItemPatchRequest` | `200 OK` | `400`, `404`, `415` |
+| `GET` | `/api/listings/search` | `searchByTag` | Required `tag` (trimmed, 1–40 chars), `page`, `size` | `200 OK` (`EquipmentItemPageResponse`) | `400` |
+| `GET` | `/api/listings/by-owner/{ownerId}` | `findByOwnerId` | Positive `ownerId`, `page`, `size` | `200 OK` (`EquipmentItemPageResponse`) | `400`, `404` |
 
-### Example Requests (`curl`)
+## Validation Rules (Lab 03)
+
+- **Desk name (`deskName`) / asset name (`assetName`)**: Required on create/replace, nonblank, 2–100 characters after trimming.
+- **Contact email (`email`)**: Required on create/replace, valid email format, maximum 254 characters.
+- **Equipment summary (`equipmentSummary`) / description (`description`)**: Required on create/replace, nonblank, 5–1000 characters after trimming.
+- **Category tags (`supportedCategories` / `categories`)**: Required array on create/replace, 0–10 tags, each nonblank and 1–40 characters after trimming.
+- **Owner ID (`ownerId`)**: Required on listing create/replace, positive integer.
+- **Path IDs (`id`, `ownerId`)**: Positive integer (`>= 1`). Syntactically valid nonexistent owner ID returns `404`.
+- **Search `tag`**: Required, nonblank, 1–40 characters after trimming.
+- **Pagination params**: `page` defaults to `0` (minimum `0`); `size` defaults to `10` (range `1–100`).
+- **PATCH semantics**:
+  - Omitted fields remain unchanged.
+  - Explicit `null` for any field is rejected with HTTP `400` without modifying stored data.
+  - Empty array `[]` clears `supportedCategories` or `categories`.
+  - Empty JSON object `{}` is a valid no-op returning `200 OK`.
+
+## Pagination Response Format (Lab 03)
+
+All five collection endpoints execute database-level pagination via Spring Data JPA `Page` and `Pageable`, sorted consistently by generated `id` ascending. Tag searches use `DISTINCT` with an explicit `COUNT(DISTINCT ...)` query.
+
+Both `LendingDeskProfilePageResponse` and `EquipmentItemPageResponse` return:
+
+```json
+{
+  "content": [
+    {
+      "id": 1,
+      "deskName": "Media Lab Lending Desk",
+      "email": "media-desk@example.test",
+      "equipmentSummary": "Camera and audio equipment",
+      "supportedCategories": ["media", "audio"]
+    }
+  ],
+  "page": 0,
+  "size": 10,
+  "totalElements": 1,
+  "totalPages": 1,
+  "first": true,
+  "last": true
+}
+```
+
+- When there are no matching records: `content: []`, `totalElements: 0`, `totalPages: 0`, `first: true`, `last: true`.
+- Out-of-range pages return HTTP `200 OK` with `content: []` and accurate totals.
+
+## Custom Exceptions & Centralized Error Handling (Lab 03)
+
+Custom exceptions in `edu.sst.campusequipmentlending.exception` (all extend `RuntimeException`):
+
+| Exception Class | Raised When | HTTP Status |
+|-----------------|-------------|-------------|
+| `LendingDeskProfileNotFoundException` | Requested lending desk profile or owner ID does not exist | `404 Not Found` |
+| `EquipmentItemNotFoundException` | Requested equipment item ID does not exist | `404 Not Found` |
+| `DuplicateLendingDeskProfileEmailException` | Contact email already belongs to another profile (also translated from DB unique constraint violations) | `409 Conflict` |
+| `InvalidRequestException` | Service detects invalid data or values | `400 Bad Request` |
+
+`GlobalExceptionHandler` (`@RestControllerAdvice`) returns `ErrorResponse` for all errors:
+
+| Handler Method | Handles | HTTP Status |
+|----------------|---------|-------------|
+| `handleLendingDeskProfileNotFound` | `LendingDeskProfileNotFoundException` | `404` |
+| `handleEquipmentItemNotFound` | `EquipmentItemNotFoundException` | `404` |
+| `handleDuplicateLendingDeskProfileEmail` | `DuplicateLendingDeskProfileEmailException` | `409` |
+| `handleInvalidRequest` | `InvalidRequestException` | `400` |
+| `handleBodyValidation` | `MethodArgumentNotValidException` | `400` |
+| `handleParameterValidation` | `ConstraintViolationException`, `HandlerMethodValidationException` | `400` |
+| `handleMalformedRequest` | `HttpMessageNotReadableException`, `MethodArgumentTypeMismatchException`, `MissingServletRequestParameterException` | `400` |
+| `handleMethodNotSupported` | `HttpRequestMethodNotSupportedException` | `405` |
+| `handleMediaTypeNotSupported` | `HttpMediaTypeNotSupportedException` | `415` |
+| `handleNoResourceFound` | `NoResourceFoundException` | `404` |
+| `catchAll` | `Exception` | `500` |
+
+### Example `ErrorResponse` Payloads
+
+**Validation error (`400 Bad Request`):**
+```json
+{
+  "status": 400,
+  "message": "Validation failed",
+  "path": "/api/profiles",
+  "errors": {
+    "deskName": "deskName must be between 2 and 100 characters",
+    "email": "email must be a valid email address"
+  }
+}
+```
+
+**Unexpected server error (`500 Internal Server Error`):**
+```json
+{
+  "status": 500,
+  "message": "Internal server error",
+  "path": "/api/profiles",
+  "errors": {}
+}
+```
+The actual exception stack trace is logged server-side and never exposed to API clients.
+
+## Example Requests (`curl`)
 
 **1. Create a lending desk profile (`201 Created`)**
 ```bash
@@ -111,7 +225,7 @@ curl -X POST http://localhost:8080/api/profiles \
     "deskName": "Media Lab Lending Desk",
     "email": "media-desk@example.test",
     "equipmentSummary": "Camera and audio equipment",
-    "supportedCategories": ["media"]
+    "supportedCategories": ["media", "audio"]
   }'
 ```
 
@@ -127,59 +241,35 @@ curl -X POST http://localhost:8080/api/listings \
   }'
 ```
 
-**3. Replace a profile (`PUT`, `200 OK`)**
+**3. Paginated list (`200 OK`)**
 ```bash
-curl -X PUT http://localhost:8080/api/profiles/1 \
-  -H "Content-Type: application/json" \
-  -d '{
-    "deskName": "Media Lab Lending Desk (Main)",
-    "email": "media-desk@example.test",
-    "equipmentSummary": "Cameras, microphones, and lighting kits",
-    "supportedCategories": ["media", "camera", "audio"]
-  }'
+curl "http://localhost:8080/api/profiles?page=0&size=10"
+curl "http://localhost:8080/api/listings?page=0&size=10"
 ```
 
-**4. Partially update a listing (`PATCH`, `200 OK`)**
+**4. Paginated search by tag — case-insensitive, complete tag match (`200 OK`)**
 ```bash
+curl "http://localhost:8080/api/profiles/search?tag=MeDiA&page=0&size=10"
+curl "http://localhost:8080/api/listings/search?tag=CAMERA&page=0&size=10"
+```
+
+**5. Retrieve paginated listings by owner (`200 OK`)**
+```bash
+curl "http://localhost:8080/api/listings/by-owner/1?page=0&size=10"
+```
+
+**6. Empty PATCH no-op & clearing tags (`200 OK`)**
+```bash
+curl -X PATCH http://localhost:8080/api/profiles/1 \
+  -H "Content-Type: application/json" \
+  -d '{}'
+
 curl -X PATCH http://localhost:8080/api/listings/1 \
   -H "Content-Type: application/json" \
-  -d '{
-    "assetName": null,
-    "description": "Mirrorless camera kit with battery, charger, and bag"
-  }'
+  -d '{ "categories": [] }'
 ```
 
-**5. Search by tag — case-insensitive, complete tag match (`200 OK`)**
-```bash
-curl "http://localhost:8080/api/profiles/search?tag=MeDiA"
-curl "http://localhost:8080/api/listings/search?tag=CAMERA"
-```
-
-**6. Retrieve listings by owner (`200 OK`)**
-```bash
-curl http://localhost:8080/api/listings/by-owner/1
-```
-
-Import [`postman_collection.json`](postman_collection.json) into Postman for ready-to-run requests covering all endpoints and error scenarios.
-
-## DTO Design Decisions
-
-- Separate Java `record` DTOs live in `edu.sst.campusequipmentlending.dto`:
-  - `LendingDeskProfileCreateRequest`, `LendingDeskProfileReplaceRequest`, `LendingDeskProfilePatchRequest`, `LendingDeskProfileResponse`
-  - `EquipmentItemCreateRequest`, `EquipmentItemReplaceRequest`, `EquipmentItemPatchRequest`, `EquipmentItemResponse`
-- JPA entities remain strictly inside the persistence and service layers; controllers accept request DTOs and return response DTOs.
-- Generated IDs are preserved on updates and are never accepted in request DTOs.
-- **`PUT` (`ReplaceRequest`)**: Supplies the complete editable state for the resource.
-- **`PATCH` (`PatchRequest`)**: Supports partial updates. Both **omitted fields** and **explicit `null` values** preserve the existing persisted value. Non-null fields are trimmed and validated before saving.
-
-## Validation & Error-Handling Behaviour
-
-- **Bean Validation (`@Valid`)** enforces required/non-blank strings, valid email format, non-empty category lists, and required `ownerId` on create/replace requests.
-- **Service-level checks** throw Spring `ResponseStatusException` with the required HTTP status codes (without a global exception handler, matching Lab 02 scope):
-  - **`400 Bad Request`**: Invalid request payloads, missing or blank `tag` query parameter, or blank strings / empty category lists in `PATCH`.
-  - **`404 Not Found`**: Missing profile ID, missing listing ID, nonexistent `ownerId` when creating/updating a listing, or nonexistent `ownerId` in `/api/listings/by-owner/{ownerId}`.
-  - **`409 Conflict`**: Duplicate contact email (case-insensitive) when creating or updating a `LendingDeskProfile`. Updating a profile with its own email (even in different casing) is allowed.
-- **Empty results**: Lists and searches with no matches return `200 OK` with an empty JSON array `[]`.
+Import [`postman_collection.json`](postman_collection.json) into Postman for ready-to-run requests covering all endpoints, pagination, PATCH edge cases, and error scenarios.
 
 ## Running Tests
 
@@ -191,10 +281,12 @@ Tests run against an in-memory H2 database configured in `src/test/resources/app
 
 ## Verification Results
 
-All automated integration tests in `CampusEquipmentLendingApplicationTests` pass (`Tests run: 5, Failures: 0, Errors: 0, Skipped: 0`, `BUILD SUCCESS`):
+All automated integration tests in `CampusEquipmentLendingApplicationTests` pass (`mvn clean verify` → `Tests run: 7, Failures: 0, Errors: 0, Skipped: 0`, `BUILD SUCCESS`):
 
-- **`sampleWalkthroughAndCrudFlow`**: Created `Media Lab Lending Desk` (`media-desk@example.test`) and `Camera CAM-014` under that owner; verified list, retrieve by ID, DTO response fields, mixed-case exact tag search (`MeDiA`, `CAMERA`), partial tag non-match (`med` → `[]`), and owner lookup (`/api/listings/by-owner/{ownerId}`).
-- **`putReplacesFullStateAndPatchPreservesOmittedOrNullFields`**: Verified `PUT` replaces the full editable state while preserving generated IDs, and `PATCH` updates only supplied fields while preserving omitted and explicit `null` fields.
-- **`errorStatusesForInvalidInputMissingRecordAndDuplicateEmail`**: Verified `400` on invalid profile/listing inputs, `404` on missing profile/listing/owner lookups and updates, `409` on case-insensitive duplicate email creation, and `200` with `[]` for an existing owner with no listings.
-- **`edgeCasesDistinctTagsDuplicateEmailOnUpdateAndEmptyResults`**: Verified `[]` on empty collections, `DISTINCT` tag search for case-variant tags (`"media"`, `"Media"` / `"camera"`, `"CAMERA"`), `400` on blank/missing `tag` and blank/empty `PATCH` fields, `409` on duplicate email during `PUT`/`PATCH`, `200` when updating a profile with its own email, `404` on unknown `ownerId` during `PATCH`, and `200` when reassigning a listing to another existing owner.
-- **`recordsSurviveApplicationRestart`**: Verified records persisted to a file-based H2 database survive closing and restarting the Spring Boot application context against the same database file.
+- **`sampleWalkthroughAndCrudFlow`**: Lab 02 CRUD flow updated for paginated collection responses, mixed-case exact tag search (`MeDiA`, `CAMERA`), partial tag non-match (`med` → empty page with `totalPages=0`, `first=true`, `last=true`), and owner lookup.
+- **`putReplacesFullStateAndPatchEdgeCases`**: `PUT` full replacement, empty `{}` PATCH no-op, explicit `null` rejection with `400` leaving stored data unchanged, partial updates, and clearing tags with `[]`.
+- **`validationRulesOnCreateReplaceAndPatch`**: Field-level rules for lengths, email format/max 254, 0–10 tags, tag length 1–40, positive `ownerId`, trimmed-length validation, and `400` error maps.
+- **`paginationOnAllFiveRoutesIncludingEmptyAndOutOfRange`**: All five paginated routes, empty results, out-of-range pages returning `200` with accurate totals, `first`/`last` flags, and `DISTINCT` tag counts.
+- **`errorHandlingForIdsPagingMalformedRequestsNotFoundDuplicateAndFrameworkStatuses`**: Invalid IDs, invalid `page`/`size`, missing/blank/oversized `tag`, malformed JSON, duplicate email on `POST`/`PUT`/`PATCH` (`409`), missing resources (`404`), unknown owner ID (`404`), and framework statuses `405` and `415`.
+- **`catchAllReturnsSafe500WithoutLeakingInternalDetails`**: Simulated unexpected exception returning HTTP `500`, `message: "Internal server error"`, and `errors: {}` without leaking internal details.
+- **`recordsSurviveApplicationRestart`**: File-based H2 persistence across Spring Boot application restarts.
